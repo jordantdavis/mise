@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# e2e:non-root
+# A tool that only a read-only shared install dir holds installs a new version
+# into the user's own installs dir when a package.json packageManager pin asks
+# for it, like an explicit argument or a mise.toml pin does.
+
+if [[ $(id -u) == 0 ]]; then
+  echo "skipping: root can write the shared installs dir"
+  exit 0
+fi
+
+# A shared dir that holds pnpm 10.34.7, recorded with the backend it came from.
+shared_dir="$HOME/shared-installs"
+mkdir -p "$shared_dir/pnpm/10.34.7"
+cat >"$shared_dir/pnpm/10.34.7/pnpm" <<'SCRIPT'
+#!/usr/bin/env bash
+echo "10.34.7"
+SCRIPT
+chmod +x "$shared_dir/pnpm/10.34.7/pnpm"
+cat >"$shared_dir/.mise-installs.toml" <<'TOML'
+[pnpm]
+short = "pnpm"
+full = "aqua:pnpm/pnpm"
+explicit_backend = false
+TOML
+chmod -R a-w "$shared_dir"
+trap 'chmod -R u+w "$shared_dir" 2>/dev/null || true' EXIT
+
+export MISE_SHARED_INSTALL_DIRS="$shared_dir"
+mise settings set idiomatic_version_file_enable_tools pnpm
+
+# The version in the shared dir is found and used, with nothing installed.
+echo '{"packageManager":"pnpm@10.34.7"}' >package.json
+assert_contains "mise install 2>&1" "all tools are installed"
+assert "mise which pnpm" "$shared_dir/pnpm/10.34.7/pnpm"
+assert_fail "test -e $MISE_DATA_DIR/installs/pnpm/10.34.7"
+
+# A new version goes to the user's installs dir, not the read-only shared dir.
+echo '{"packageManager":"pnpm@10.33.2"}' >package.json
+assert_succeed "mise install"
+assert_directory_exists "$MISE_DATA_DIR/installs/pnpm/10.33.2"
+assert_fail "test -e $shared_dir/pnpm/10.33.2"
+assert "mise x -- pnpm --version" "10.33.2"

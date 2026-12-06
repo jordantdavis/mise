@@ -194,8 +194,12 @@ impl From<InstallStateTool> for BackendArg {
         );
         tool.opts = opts;
         tool.opts_source = opts_source;
-        if let Some(installs_path) = ist.installs_path {
-            tool.installs_path = installs_path;
+        // Install state records the dir that supplied the tool, which can be a
+        // read-only shared or system dir. A BackendArg's installs path is where
+        // new versions go, so keep only that dir's name, under the user's own
+        // installs root. Versions in the shared dir are still found by name.
+        if let Some(dir_name) = ist.installs_path.as_deref().and_then(Path::file_name) {
+            tool.installs_path = dirs::INSTALLS.join(dir_name);
         }
         tool
     }
@@ -1708,6 +1712,28 @@ mod tests {
         // An explicit backend the user picked stays.
         assert!(BackendArg::from(record("pnpm", "aqua:pnpm/pnpm")).has_explicit_backend());
         assert!(BackendArg::from(record("npm:pnpm", "npm:pnpm")).has_explicit_backend());
+    }
+
+    /// A tool installed only in a shared dir must not send new versions there:
+    /// the dir can be read-only, and new installs belong in the user's root.
+    #[test]
+    fn test_install_state_tool_from_shared_dir_installs_under_the_user_root() {
+        let record = |installs_path: PathBuf| InstallStateTool {
+            short: "pnpm".to_string(),
+            full: Some("aqua:pnpm/pnpm".to_string()),
+            versions: vec!["10.34.7".to_string()],
+            explicit_backend: false,
+            opts: Default::default(),
+            installs_path: Some(installs_path),
+        };
+        let shared = BackendArg::from(record(PathBuf::from("/opt/mise/installs/pnpm")));
+        assert_eq!(shared.installs_path(), dirs::INSTALLS.join("pnpm"));
+        assert_eq!(shared.tool_dir_name(), "pnpm");
+
+        // A dir the manifest maps to another name keeps that name, so the
+        // versions in it are still found.
+        let renamed = BackendArg::from(record(PathBuf::from("/opt/mise/installs/pnpm-renamed")));
+        assert_eq!(renamed.installs_path(), dirs::INSTALLS.join("pnpm-renamed"));
     }
 
     #[test]
